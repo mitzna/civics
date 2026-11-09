@@ -1,0 +1,20 @@
+{
+  "rules": {
+    "rooms": {
+      "$code": {
+        ".read": true,
+        "meta": {
+          ".write": "auth != null && (!data.exists() || data.child('host').val() === auth.uid)"
+        },
+        "votes": {
+          "$round": {
+            "$uid": {
+              ".write": "auth != null && auth.uid === $uid && root.child('rooms/' + $code + '/meta/open').val() === $round",
+              ".validate": "newData.isString() && newData.val().length < 400"
+            }
+          }
+        }
+      }
+    }
+  }
+}

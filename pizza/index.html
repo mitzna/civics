@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>איך בוחרים? מעבדת הבחירות של הפיצה</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+<div class="host">
+  <header class="topbar">
+    <span class="title">איך בוחרים? מעבדת הבחירות של הפיצה</span>
+    <span id="mode"></span>
+    <span class="code" id="codebox"></span>
+  </header>
+  <nav class="steps" id="steps"></nav>
+  <main class="stage" id="stage"><p class="muted">טוען...</p></main>
+  <div class="navbar">
+    <button id="prev">הקודם</button>
+    <button id="next" class="primary">הבא</button>
+  </div>
+  <footer class="brand">אזרחות מעין-שחר</footer>
+</div>
+
+<script type="module">
+import { createBackend } from './backend.js';
+import { TOPPINGS, EXTRA_COLORS, ROUNDS, esc, optionMap, pct, store } from './shared.js';
+import { plurality, approval, irv, condorcet, proportional, districts, parseList } from './methods.js';
+
+const STAGES = [
+  { id: 'lobby', label: 'פתיחה' },
+  { id: 'r1', label: 'סקר', round: 'r1' },
+  { id: 'r1res', label: 'תוצאות הסקר' },
+  { id: 'ads', label: 'תשדירים' },
+  { id: 'r2', label: 'בחירות אמת', round: 'r2' },
+  { id: 'r2res', label: 'חוק דוורז\'ה' },
+  { id: 'pizza', label: 'פיצה יחסית' },
+  { id: 'districts', label: 'מחוזות' },
+  { id: 'r3', label: 'הצבעת אישור', round: 'r3' },
+  { id: 'r3res', label: 'תוצאות אישור' },
+  { id: 'r4', label: 'הצבעה מדורגת', round: 'r4' },
+  { id: 'r4res', label: 'הקול הנייד' },
+  { id: 'summary', label: 'סיכום' }
+];
+
+const stage = document.getElementById('stage');
+let be, code, meta, votes = { r1: {}, r2: {}, r3: {}, r4: {} };
+let ui = { slices: 4, seed: 1, irvStep: 0, countdown: null, editing: false };
+const unw = [];
+
+// ---------- חדר ----------
+async function newRoom() {
+  let c;
+  for (let k = 0; k < 20; k++) {
+    c = String(Math.floor(1000 + Math.random() * 9000));
+    const m = await be.getMeta(c);
+    if (!m) break;
+  }
+  const options = TOPPINGS.map(t => ({ ...t }));
+  await be.setMeta(c, { host: be.uid, stage: 'lobby', open: false, options, created: Date.now() });
+  store('pv_host_code', c);
+  return c;
+}
+
+async function start() {
+  be = await createBackend();
+  document.getElementById('mode').innerHTML = be.mode === 'local'
+    ? '<span class="mode-badge">מצב בדיקה מקומי: הצבעה רק מלשוניות של הדפדפן הזה</span>' : '';
+  let c = store('pv_host_code');
+  if (c) { const m = await be.getMeta(c); if (!m || m.host !== be.uid) c = null; }
+  if (!c) c = await newRoom();
+  attach(c);
+}
+
+function attach(c) {
+  unw.splice(0).forEach(f => f && f());
+  code = c; votes = { r1: {}, r2: {}, r3: {}, r4: {} }; ui.irvStep = 0;
+  unw.push(be.watchMeta(code, m => { meta = m; render(); }));
+  Object.keys(votes).forEach(r => unw.push(be.watchVotes(code, r, v => { votes[r] = v; onVotes(r); })));
+}
+
+const voteUrl = () => new URL('vote.html?r=' + code, location.href).href;
+const opts = () => meta.options || [];
+const ids = () => opts().map(o => o.id);
+const O = id => optionMap(meta)[id] || { label: id, color: '#999' };
+const n = r => Object.keys(votes[r]).length;
+const goto = async sid => {
+  if (meta.open) return;
+  if (sid === 'r4res') ui.irvStep = 0;
+  await be.updateMeta(code, { stage: sid });
+};
+
+function onVotes(r) {
+  const s = meta && meta.stage;
+  if (!s) return;
+  if (s === r) { const el = document.getElementById('cnt'); if (el) el.textContent = n(r); }
+  else if (!ROUNDS[s]) { clearTimeout(ui.rt); ui.rt = setTimeout(render, 150); }
+}
+
+// ---------- ניווט ----------
+function renderSteps() {
+  document.getElementById('steps').innerHTML = STAGES.map(s =>
+    `<button data-s="${s.id}" class="${meta.stage === s.id ? 'on' : ''}">${esc(s.label)}</button>`).join('');
+  document.querySelectorAll('#steps button').forEach(b => b.onclick = () => goto(b.dataset.s));
+  const i = STAGES.findIndex(s => s.id === meta.stage);
+  document.getElementById('prev').disabled = i <= 0 || !!meta.open;
+  document.getElementById('next').disabled = i >= STAGES.length - 1 || !!meta.open;
+  document.getElementById('codebox').innerHTML = `קוד החדר <b>${esc(code)}</b>`;
+}
+document.getElementById('prev').onclick = () => { const i = STAGES.findIndex(s => s.id === meta.stage); if (i > 0) goto(STAGES[i - 1].id); };
+document.getElementById('next').onclick = () => { const i = STAGES.findIndex(s => s.id === meta.stage); if (i < STAGES.length - 1) goto(STAGES[i + 1].id); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft') document.getElementById('next').click();
+  if (e.key === 'ArrowRight') document.getElementById('prev').click();
+});
+
+// ---------- רכיבי תצוגה ----------
+function bars(tally, { total, ghost, ghostTotal, majority, out = [], win, unit = 'קולות', showPct = true } = {}) {
+  const rows = Object.keys(tally).sort((a, b) => tally[b] - tally[a] || ids().indexOf(a) - ids().indexOf(b));
+  const usePct = showPct && total;
+  const max = Math.max(1, ...Object.values(tally), majority || 0);
+  const W = v => Math.min(100, usePct ? (v / total) * 100 : (v / max) * 100);
+  const GW = v => Math.min(100, ghostTotal ? (v / ghostTotal) * 100 : 0);
+  return `<div class="bars">${rows.map((id, k) => {
+    const o = O(id), v = tally[id];
+ const g = ghost && ghost[id] ? `<div class="ghost" style="width:${GW(ghost[id] || 0)}%"></div>` : '';
+    const m = majority && k === 0 ? `<div class="majority" style="inset-inline-start:${W(majority)}%"><span>רוב: ${majority}</span></div>` : '';
+    return `<div class="bar ${out.includes(id) ? 'out' : ''} ${win === id ? 'win' : ''}">
+      <span class="name">${esc(o.label)}</span>
+      <div class="track"><div class="fill" style="width:${W(v)}%;background:${esc(o.color)}"></div>${g}${m}</div>
+      <span class="val">${usePct ? pct(v, total) + '%' : v} <small>${usePct ? '(' + v + ')' : unit}</small></span></div>`;
+  }).join('')}</div>`;
+}
+
+function qrSvg(text) {
+  if (typeof qrcode === 'undefined') return '';
+  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+}
+
+function voteStage(round) {
+  const R = ROUNDS[round];
+  const isOpen = meta.open === round;
+  const intro = {
+    r1: 'כל אחד בוחר תוספת אחת. התוספת שתקבל הכי הרבה קולות תהיה על כל הפיצה, לכולם.',
+    r2: 'אותם בוחרים, אותן אפשרויות. הפעם אלה הבחירות האמיתיות.',
+    r3: 'הפעם אפשר לסמן כמה תוספות שרוצים: כל מה שאתם בסדר איתו. ככה בחרו ראש עיר בפארגו, צפון דקוטה (2022).',
+    r4: 'הבחירות האחרונות. מדרגים את התוספות מהכי אהובה. הצביעו לפי מה שאתם באמת אוהבים, לא אסטרטגית.'
+  }[round];
+  stage.innerHTML = `<h1>${esc(R.title)}</h1><p class="lead">${intro}</p>
+    <div class="row"><div class="col card qrbox">
+      ${qrSvg(voteUrl())}<div class="bigcode">${esc(code)}</div><div class="url">${esc(voteUrl())}</div></div>
+      <div class="col card" style="text-align:center">
+        <div class="${isOpen ? 'status-open' : 'status-closed'}">${isOpen ? 'הקלפי פתוחה' : (n(round) ? 'הקלפי נסגרה' : 'הקלפי עוד לא נפתחה')}</div>
+        <div class="ballotcount" id="cnt">${n(round)}</div><div class="muted">הצבעות</div>
+        ${ui.countdown !== null ? `<div class="countdown">${ui.countdown}</div>` : ''}
+        <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          ${isOpen ? `<button class="primary" id="close" ${ui.countdown !== null ? 'disabled' : ''}>סגירת הקלפי (5 שניות)</button>`
+            : `<button class="primary" id="open">${n(round) ? 'פתיחה מחדש' : 'פתיחת הקלפי'}</button>
+               ${n(round) ? `<button id="show">לתוצאות</button>` : ''}`}
+        </div>
+        ${!isOpen && n(round) ? '<p class="muted" style="font-size:.9rem">פתיחה מחדש שומרת את הקולות שכבר נקלטו, ומאפשרת להצטרף או לשנות</p>' : ''}
+      </div></div>`;
+  const op = document.getElementById('open'); if (op) op.onclick = () => be.updateMeta(code, { open: round });
+  const sh = document.getElementById('show'); if (sh) sh.onclick = () => goto(round + 'res');
+  const cl = document.getElementById('close');
+  if (cl) cl.onclick = () => {
+    ui.countdown = 5; render();
+    const t = setInterval(async () => {
+      ui.countdown--;
+      if (ui.countdown <= 0) {
+        clearInterval(t); ui.countdown = null;
+        await be.updateMeta(code, { open: false, stage: round + 'res' });
+      } else render();
+    }, 1000);
+  };
+}
+
+// ---------- מסכים ----------
+const SCREENS = {
+  lobby() {
+    stage.innerHTML = `<h1>מזמינים פיצה לכל הכיתה</h1>
+      <p class="lead">לפיצה תהיה תוספת אחת. איך מחליטים איזו? באופן דמוקרטי, כמובן. נבחר כמה פעמים, בכמה שיטות, ונראה מה קורה.</p>
+      <div class="row"><div class="col card qrbox">${qrSvg(voteUrl())}
+        <div class="bigcode">${esc(code)}</div><div class="url">${esc(voteUrl())}</div>
+        <p class="muted">סורקים את הקוד או נכנסים לכתובת ומקלידים את הקוד</p></div>
+      <div class="col card"><h2 style="margin-top:0">התוספות בקלפי</h2>
+        <p class="muted" style="margin-top:0">לחיצה על תוספת מוציאה אותה מהקלפי או מחזירה אותה</p>
+        <div class="chips" id="chips"></div>
+        <form class="addrow" id="add"><input id="newt" maxlength="20" placeholder="הוספת תוספת חדשה"><button>הוספה</button></form>
+        <h2>משחק חדש</h2><p class="muted" style="margin-top:0">יוצר חדר חדש עם קוד חדש, בלי הקולות של המשחק הקודם</p>
+        <button id="reset">משחק חדש</button>
+      </div></div>`;
+    const all = [...TOPPINGS, ...opts().filter(o => !TOPPINGS.some(t => t.id === o.id))];
+    document.getElementById('chips').innerHTML = all.map(t => {
+      const on = ids().includes(t.id);
+      return `<span class="chip ${on ? '' : 'off'}" data-id="${esc(t.id)}"><span class="dot" style="background:${esc(t.color)}"></span>${esc(t.label)}</span>`;
+    }).join('');
+    document.querySelectorAll('.chip').forEach(ch => ch.onclick = () => {
+      const id = ch.dataset.id; let list = opts().slice();
+      if (list.some(o => o.id === id)) { if (list.length > 2) list = list.filter(o => o.id !== id); }
+      else list.push(all.find(t => t.id === id));
+      list.sort((a, b) => all.findIndex(t => t.id === a.id) - all.findIndex(t => t.id === b.id));
+      be.updateMeta(code, { options: list });
+    });
+    document.getElementById('add').onsubmit = e => {
+      e.preventDefault();
+      const label = document.getElementById('newt').value.trim(); if (!label) return;
+      const id = 'x' + Date.now().toString(36);
+      const color = EXTRA_COLORS[opts().filter(o => o.id.startsWith('x')).length % EXTRA_COLORS.length];
+      be.updateMeta(code, { options: [...opts(), { id, label, color }] });
+    };
+    document.getElementById('reset').onclick = async () => {
+      if (document.getElementById('reset').dataset.sure !== '1') {
+        document.getElementById('reset').dataset.sure = '1';
+        document.getElementById('reset').textContent = 'בטוח? לחיצה נוספת מתחילה מחדש';
+        return;
+      }
+      attach(await newRoom());
+    };
+  },
+
+  r1: () => voteStage('r1'),
+  r2: () => voteStage('r2'),
+  r3: () => voteStage('r3'),
+  r4: () => voteStage('r4'),
+
+  r1res() {
+    const p = plurality(votes.r1, ids()); const w = p.ranking[0], s = pct(p.tally[w], p.total);
+    stage.innerHTML = `<h1>תוצאות הסקר</h1><p class="lead">${p.total} בוחרים. מי שקיבל הכי הרבה קולות מנצח.</p>
+      ${bars(p.tally, { total: p.total, win: w })}
+      ${p.total ? `<div class="callout">${esc(O(w).label)} ניצח עם ${s}%. כלומר ${100 - s}% מהכיתה לא בחרו בו, ובכל זאת יקבלו אותו על כל הפיצה.
+        ${s <= 50 ? 'יש לנו מנצח, אבל אין רוב.' : 'הפעם יש גם רוב מוחלט. זה נדיר כשיש הרבה אפשרויות.'}</div>
+      <div class="ask"><b>לדיון:</b> מי מרוצה מהתוצאה? איך יכול להיות שהכיתה לא אוהבת את מה שהיא עצמה בחרה?</div>` : ''}`;
+  },
+
+  ads() {
+    stage.innerHTML = `<h1>תשדירי בחירות</h1>
+      <p class="lead">בבחירות אמיתיות לא רק מביעים דעה. יש גם מי שמנסה לשכנע אתכם.</p>
+      <div class="card"><h2 style="margin-top:0">המשימה</h2>
+        <p style="font-size:1.2rem">2–3 מתנדבים מקבלים 30 שניות כל אחד לשכנע את הכיתה להצביע לתוספת שלהם. מותר דגלים, זריחות, מוזיקה מעודדת וסיסמאות ריקות.</p>
+        <div style="text-align:center"><div class="countdown" id="adt">30</div><button class="primary" id="adgo">הפעלת שעון</button></div></div>
+      <div class="callout neutral">אחרי התשדירים פותחים את "הבחירות האמיתיות". הבוחרים אותם בוחרים, האפשרויות אותן אפשרויות. האם התוצאה תהיה אותה תוצאה?</div>`;
+    document.getElementById('adgo').onclick = () => {
+      let t = 30; const el = document.getElementById('adt');
+      clearInterval(ui.adTimer);
+      ui.adTimer = setInterval(() => { t--; if (el.isConnected) el.textContent = Math.max(t, 0); if (t <= 0) clearInterval(ui.adTimer); }, 1000);
+    };
+  },
+
+  r2res() {
+    const a = plurality(votes.r1, ids()), b = plurality(votes.r2, ids());
+    const [w1, w2] = b.ranking;
+    const top2a = a.total ? pct(a.tally[a.ranking[0]] + a.tally[a.ranking[1]], a.total) : 0;
+    const top2b = b.total ? pct(b.tally[w1] + b.tally[w2], b.total) : 0;
+    // מי החליף הצבעה
+    const both = Object.keys(votes.r2).filter(u => u in votes.r1);
+    const switched = both.filter(u => votes.r1[u] !== votes.r2[u]);
+    const toBig = switched.filter(u => votes.r2[u] === w1 || votes.r2[u] === w2);
+    stage.innerHTML = `<h1>בחירות אמת: מה השתנה?</h1>
+      <p class="lead">העמודות הצבועות: הבחירות האמיתיות. המסגרת המקווקוות: הסקר הראשון.</p>
+      ${bars(b.tally, { total: b.total, ghost: a.tally, ghostTotal: a.total, win: w1 })}
+      <div class="row"><div class="col"><div class="callout">
+        שתי הגדולות, ${esc(O(w1).label)} ו${esc(O(w2).label)}, קיבלו יחד ${top2b}% (בסקר שתי המובילות קיבלו ${top2a}%).
+        ${switched.length ? `<br>${switched.length} בוחרים שינו את ההצבעה שלהם, ו-${toBig.length} מהם עברו לאחת משתי הגדולות.` : ''}</div></div>
+      <div class="col card"><h2 style="margin-top:0">חוק דוורז'ה</h2>
+        <p>בבחירות שבהן יש מנצח אחד והרבה אפשרויות, הקולות מתנקזים לשתי מפלגות. אנשים לא רוצים "לבזבז" קול על מי שאין לו סיכוי, ולכן מצביעים נגד מי שהם הכי לא רוצים, ולא בעד מה שהם הכי רוצים.</p>
+        <p class="muted" style="margin-bottom:0">זה המצב בבחירות לנשיאות ארה"ב: יש שם עוד מפלגות, אבל כולן יחד מקבלות אחוזים בודדים.</p></div></div>
+      <div class="ask"><b>לדיון:</b> מי שינה את ההצבעה? למה? הצבעתם "בעד" או "נגד"?</div>`;
+  },
+
+  pizza() {
+    const t = plurality(votes.r2, ids()).tally;
+    const pr = proportional(t, ui.slices);
+    const order = Object.keys(pr.seats).filter(i => pr.seats[i]).sort((a, b) => pr.seats[b] - pr.seats[a]);
+    const slices = order.flatMap(i => Array(pr.seats[i]).fill(i));
+    stage.innerHTML = `<h1>מי אמר שצריך תוספת אחת על כל הפיצה?</h1>
+      <p class="lead">כמו בכנסת: לא בוחרים מנצח אחד. מחלקים את הפיצה לפי הקולות בבחירות האמיתיות.</p>
+      <div class="row"><div class="col pizza-wrap">${pizzaSvg(slices, ui.slices)}
+        <div style="margin-top:10px">חלוקה ל:
+          ${[2, 4, 8].map(k => `<button class="${k === ui.slices ? 'primary' : ''}" data-k="${k}">${k} משולשים</button>`).join(' ')}</div></div>
+      <div class="col">
+        <table class="simple"><tr><th>תוספת</th><th>קולות</th><th>משולשים</th></tr>
+          ${Object.keys(t).filter(i => t[i]).sort((a, b) => t[b] - t[a]).map(i => `<tr style="${pr.seats[i] ? '' : 'color:#a49a8c'}">
+            <td><span class="chip" style="cursor:default;padding:2px 10px"><span class="dot" style="background:${esc(O(i).color)}"></span>${esc(O(i).label)}</span></td>
+            <td>${pct(t[i], pr.total)}%</td><td>${pr.seats[i] || 'לא עבר'}</td></tr>`).join('')}</table>
+        <div class="callout">הפיצרייה לא מסכימה לשים תוספת על פחות ממשולש אחד, ולכן אחוז החסימה הוא ${Math.round(pr.threshold * 100)}%.
+          ${Math.round(pr.wasted * 100)}% מהקולות הלכו לתוספות שלא עברו, כלומר "התבזבזו".</div>
+        <p class="muted">בכנסת יש 120 "משולשים", ואחוז החסימה הוא 3.25%. גם כאן אנשים נזהרים מלהצביע למפלגה קטנה מדי.</p>
+      </div></div>
+      <div class="ask"><b>לדיון:</b> מה עושים עכשיו עם הקולות שלא עברו? ואיך בוחרים ראש ממשלה מתוך פיצה מחולקת? (קואליציה)</div>`;
+    stage.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { ui.slices = +b.dataset.k; render(); });
+  },
+
+  districts() {
+    const d = districts(votes.r2, ids(), 3, ui.seed);
+    const dist = (title, tally, winner, dots) => `<div class="district"><h3>${title}</h3>
+      <div class="voters">${dots.map(c => `<i style="background:${esc(c)}"></i>`).join('')}</div>
+      <div class="w" style="color:${winner ? esc(O(winner).color) : 'inherit'}">${winner ? esc(O(winner).label) : '—'}</div></div>`;
+    const ex = [['א', [6, 4]], ['ב', [6, 4]], ['ג', [0, 10]]];
+    const P = O('pineapple').color, Z = O('olives').color;
+    const exHtml = ex.map(([t, [p, z]]) => dist('מחוז ' + t, null, p > z ? 'pineapple' : 'olives',
+      [...Array(p).fill(P), ...Array(z).fill(Z)])).join('');
+    const live = d.districts.map((x, k) => {
+      const dots = Object.keys(x.tally).flatMap(i => Array(x.tally[i]).fill(O(i).color));
+      return dist('מחוז ' + 'אבג'[k], x.tally, x.winner, dots);
+    }).join('');
+    const flip = d.winner && d.popularWinner && d.winner !== d.popularWinner;
+    stage.innerHTML = `<h1>ואם נחלק את הכיתה למחוזות?</h1>
+      <p class="lead">כל מחוז בוחר את התוספת שלו, ומי שניצח בהכי הרבה מחוזות לוקח את כל הפיצה. כך עובדות הבחירות בבריטניה, וכך נבחר נשיא בארה"ב (לפי מדינות).</p>
+      <div class="row"><div class="col card"><h2 style="margin-top:0">הדוגמה של דורון</h2>
+        <div class="districts">${exHtml}</div>
+        <div class="callout">אננס ניצח בשני מחוזות מתוך שלושה, ולכן לוקח הכול. אבל בסך הכול אננס קיבל 12 קולות וזיתים 18. המיעוט ניצח.</div></div>
+      <div class="col card"><h2 style="margin-top:0">הכיתה שלנו (לפי הבחירות האמיתיות)</h2>
+        ${n('r2') ? `<div class="districts">${live}</div>
+        <div class="callout ${flip ? '' : 'neutral'}">ברוב המחוזות: <b>${d.winner ? esc(O(d.winner).label) : '—'}</b>. בספירה הכללית: <b>${esc(O(d.popularWinner).label)}</b>.
+          ${flip ? 'החלוקה הזו הפכה את התוצאה.' : 'בחלוקה הזו התוצאה לא השתנתה.'}</div>
+        <button id="reseed">חלוקה אקראית אחרת</button> <button id="gerry">חיפוש חלוקה שהופכת את התוצאה</button>
+        <p class="muted" id="gmsg" style="margin-bottom:0"></p>` : '<p class="muted">אין עדיין קולות מהבחירות האמיתיות</p>'}
+      </div></div>
+      <div class="ask"><b>לדיון:</b> מי מחליט איפה עובר הגבול בין המחוזות? (ג'רימנדרינג)</div>`;
+    const rs = document.getElementById('reseed'); if (rs) rs.onclick = () => { ui.seed++; render(); };
+    const g = document.getElementById('gerry');
+    if (g) g.onclick = () => {
+      for (let s = ui.seed + 1; s < ui.seed + 3000; s++) {
+        const x = districts(votes.r2, ids(), 3, s);
+        if (x.winner && x.winner !== x.popularWinner && !x.districts.some(q => q.tie)) { ui.seed = s; render(); return; }
+      }
+      document.getElementById('gmsg').textContent = 'לא נמצאה חלוקה כזו. כנראה שהמנצח חזק מדי בכל מקום.';
+    };
+  },
+
+  r3res() {
+    const a = approval(votes.r3, ids()); const w = a.ranking[0];
+    const sum = Object.values(a.tally).reduce((s, x) => s + x, 0);
+    const p2 = plurality(votes.r2, ids()).ranking[0];
+    const pos = a.ranking.indexOf(p2) + 1;
+    stage.innerHTML = `<h1>הצבעת אישור: עם מה הכי הרבה אנשים בסדר?</h1>
+      <p class="lead">${a.voters} בוחרים. כל עמודה: כמה אחוז מהבוחרים סימנו את התוספת. ביחד זה ${pct(sum, a.voters)}%, יותר מ-100%, כי כל אחד סימן כמה.</p>
+      ${bars(a.tally, { total: a.voters, win: w })}
+      ${a.voters ? `<div class="callout">הזוכה: ${esc(O(w).label)}.
+        ${n('r2') ? (p2 === w ? `זו גם הזוכה בבחירות האמיתיות.` : `בבחירות האמיתיות ניצח ${esc(O(p2).label)}, וכאן הוא במקום ${pos}. אותם אנשים, שיטה אחרת, תוצאה אחרת.`) : ''}</div>
+      <div class="card"><b>פארגו, צפון דקוטה:</b> העיר בחרה כך ראש עיר ב-2022. הקמפיין נהיה נחמד במיוחד: כדי לנצח צריך שאף אחד לא ישנא אותך. שנתיים אחר כך המדינה אסרה על השיטה.</div>
+      <div class="ask"><b>לדיון:</b> האם זה עדיין "אדם אחד, קול אחד"?</div>` : ''}`;
+  },
+
+  r4res() {
+    const res = irv(votes.r4, ids());
+    if (!res.rounds.length || !res.ballots) { stage.innerHTML = `<h1>הקול הנייד</h1><p class="lead">אין עדיין קולות בהצבעה המדורגת.</p>`; return; }
+    const k = Math.min(ui.irvStep, res.rounds.length - 1);
+    const R = res.rounds[k];
+    const out = res.rounds.slice(0, k).flatMap(r => r.eliminated || []);
+    const tally = Object.fromEntries(ids().map(i => [i, R.tally[i] ?? 0]));
+    const prev = k ? res.rounds[k - 1] : null;
+    const moved = prev ? Object.entries(R.gained).filter(([, v]) => v).map(([i, v]) => `${esc(O(i).label)} +${v}`).join(', ') : '';
+    const note = k === 0
+      ? `סופרים רק את המקום הראשון של כל אחד. צריך ${R.need} קולות כדי לנצח (רוב).`
+      : `${prev.eliminated.length > 1 ? 'נמחקו כל התוספות שלא קיבלו אף קול במקום הראשון' : esc(O(prev.eliminated[0]).label) + ' נמחק. הקולות שלו לא הולכים לאיבוד: הם עוברים להעדפה הבאה של כל בוחר.'} ${moved ? '(' + moved + ')' : ''}
+         ${R.exhausted ? `${R.exhausted} פתקים לא דירגו אף תוספת שנשארה.` : ''}`;
+    const last = k === res.rounds.length - 1;
+    stage.innerHTML = `<h1>הקול הנייד: סבב ${k + 1}</h1>
+      <p class="lead irv-note">${note}</p>
+      ${bars(tally, { majority: R.need, out, win: R.winner, showPct: false })}
+      ${R.winner ? `<div class="winner-banner">${esc(O(R.winner).label)} קיבל רוב: ${R.tally[R.winner]} מתוך ${R.active}</div>`
+        : `<p class="muted">${R.eliminated.length > 1 ? 'בסבב הבא יימחקו כל התוספות עם אפס קולות.' : 'הכי מעט קולות: ' + esc(O(R.eliminated[0]).label) + '. הוא יימחק בסבב הבא.'}</p>`}
+      <div style="display:flex;gap:10px;margin-top:10px">
+        <button id="back" ${k ? '' : 'disabled'}>סבב קודם</button>
+        <button class="primary" id="fwd" ${last ? 'disabled' : ''}>הסבב הבא</button></div>
+      ${last ? `<div class="card" style="margin-top:16px"><b>איפה משתמשים בזה?</b> באוסטרליה (שם ההצבעה גם חובה), באוסקר לבחירת הסרט הטוב ביותר, ובכמה ערים בארה"ב.
+        היתרון: אפשר להצביע למפלגה הכי קטנה בלי לפחד, כי הקול לא הולך לאיבוד. אין צורך באחוז חסימה.</div>
+        <div class="ask"><b>לדיון:</b> אם השיטה הזו מספקת את הכי הרבה אנשים, למה כמעט אף מדינה לא משתמשת בה? מי צריך לאשר את השינוי?</div>` : ''}`;
+    document.getElementById('fwd').onclick = () => { ui.irvStep = k + 1; render(); };
+    document.getElementById('back').onclick = () => { ui.irvStep = k - 1; render(); };
+  },
+
+  summary() {
+    const L = id => (id ? `<span class="chip" style="cursor:default"><span class="dot" style="background:${esc(O(id).color)}"></span>${esc(O(id).label)}</span>` : '<span class="muted">אין נתונים</span>');
+    const p1 = n('r1') ? plurality(votes.r1, ids()).ranking[0] : null;
+    const p2 = n('r2') ? plurality(votes.r2, ids()).ranking[0] : null;
+    const ap = n('r3') ? approval(votes.r3, ids()).ranking[0] : null;
+    const iv = n('r4') ? irv(votes.r4, ids()).winner : null;
+    const cw = n('r4') ? condorcet(votes.r4, ids()) : null;
+    const dd = n('r2') ? districts(votes.r2, ids(), 3, ui.seed).winner : null;
+    const pr = n('r2') ? proportional(plurality(votes.r2, ids()).tally, ui.slices) : null;
+    const prText = pr ? Object.keys(pr.seats).filter(i => pr.seats[i]).sort((a, b) => pr.seats[b] - pr.seats[a])
+      .map(i => `${L(i)} ${pr.seats[i]}/${ui.slices}`).join(' ') : L(null);
+    const rows = [
+      ['סקר (רוב יחסי)', L(p1), 'מי שקיבל הכי הרבה קולות, גם בלי רוב'],
+      ['בחירות אמת (רוב יחסי)', L(p2), 'אותה שיטה, אחרי שהבוחרים התחילו להצביע אסטרטגית'],
+      ['ייצוג יחסי עם אחוז חסימה', prText, 'כמו בכנסת: הפיצה מתחלקת, ומי שמתחת לחסימה בחוץ'],
+      ['מחוזות', L(dd), 'כמו בבריטניה ובארה"ב: מי שניצח בהכי הרבה מחוזות'],
+      ['הצבעת אישור', L(ap), 'עם מה הכי הרבה אנשים בסדר'],
+      ['הקול הנייד (דירוג)', L(iv), 'מוחקים את האחרון ומעבירים את הקולות הלאה, עד שיש רוב'],
+ ['מנצח ראש-בראש (מתוך הדירוג)', cw ? L(cw) : (n('r4') ? '<span class="muted">אין: כל תוספת מפסידה לפחות לאחת אחרת</span>' : L(null)), 'התוספת שמנצחת כל תוספת אחרת בהתמודדות אחד-על-אחד']
+    ];
+    const winners = new Set([p1, p2, ap, iv, cw, dd].filter(Boolean));
+    stage.innerHTML = `<h1>אותה כיתה, שיטות שונות</h1>
+      <p class="lead">${winners.size > 1 ? `קיבלנו ${winners.size} מנצחים שונים. ההעדפות לא השתנו, השיטה השתנתה.` : 'הפעם כל השיטות הסכימו. לא תמיד זה כך.'}</p>
+      <table class="simple"><tr><th>שיטה</th><th>מנצח</th><th>איך זה עובד</th></tr>
+        ${rows.map(r => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td class="muted">${r[2]}</td></tr>`).join('')}</table>
+      <div class="callout">אין שיטת בחירות מושלמת (משפט הבלתי-אפשרות של ארו), אבל יש שיטות שמשקפות טוב יותר את רצון הבוחרים. וגם השאלה מי מחליט על השיטה היא שאלה פוליטית.</div>
+      <div class="ask"><b>שאלת סיום:</b> איזו שיטה הייתם בוחרים לבחירות לכנסת? מה הייתם מוותרים עליו כדי לקבל אותה?</div>`;
+  }
+};
+
+function pizzaSvg(slices, total) {
+  const R = 150, C = 170, parts = [];
+  parts.push(`<circle cx="${C}" cy="${C}" r="${R + 14}" fill="var(--crust)"/>`);
+  parts.push(`<circle cx="${C}" cy="${C}" r="${R}" fill="var(--cheese)"/>`);
+  for (let k = 0; k < total; k++) {
+    const a0 = (k / total) * 2 * Math.PI - Math.PI / 2, a1 = ((k + 1) / total) * 2 * Math.PI - Math.PI / 2;
+    const id = slices[k];
+    if (id) {
+      const color = O(id).color;
+      const path = total === 1 ? `M ${C} ${C - R} A ${R} ${R} 0 1 1 ${C - .01} ${C - R} Z`
+        : `M ${C} ${C} L ${C + R * Math.cos(a0)} ${C + R * Math.sin(a0)} A ${R} ${R} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${C + R * Math.cos(a1)} ${C + R * Math.sin(a1)} Z`;
+      parts.push(`<path d="${path}" fill="${esc(color)}" opacity=".88"/>`);
+      // "פיזור" של התוספת על המשולש
+      for (let j = 0; j < 9; j++) {
+        const a = a0 + (a1 - a0) * (((j * 37) % 10) / 10 + .05), r = R * (.3 + .6 * (((j * 53) % 10) / 10));
+        parts.push(`<circle cx="${C + r * Math.cos(a)}" cy="${C + r * Math.sin(a)}" r="6" fill="#fff" opacity=".35"/>`);
+      }
+      const am = (a0 + a1) / 2;
+      parts.push(`<text x="${C + R * .62 * Math.cos(am)}" y="${C + R * .62 * Math.sin(am)}" text-anchor="middle" dominant-baseline="middle"
+        font-size="${total > 4 ? 15 : 19}" font-weight="800" fill="#fff" style="paint-order:stroke" stroke="rgba(0,0,0,.45)" stroke-width="3">${esc(O(id).label)}</text>`);
+    }
+    if (total > 1) parts.push(`<line x1="${C}" y1="${C}" x2="${C + (R + 14) * Math.cos(a0)}" y2="${C + (R + 14) * Math.sin(a0)}" stroke="#fff" stroke-width="3"/>`);
+  }
+  if (!slices.length) parts.push(`<text x="${C}" y="${C}" text-anchor="middle" font-size="18" fill="#6f675d">${n('r2') ? 'אף תוספת לא עברה את החסימה' : 'אין עדיין קולות'}</text>`);
+  return `<svg viewBox="0 0 340 340" role="img" aria-label="פיצה מחולקת לפי הקולות">${parts.join('')}</svg>`;
+}
+
+function render() {
+  if (!meta) { stage.innerHTML = '<p class="muted">החדר לא נמצא</p>'; return; }
+  renderSteps();
+  (SCREENS[meta.stage] || SCREENS.lobby)();
+}
+
+start().catch(e => { stage.innerHTML = `<div class="err">אין חיבור לשרת ההצבעה: ${esc(e.message)}</div>`; });
+</script>
+</body>
+</html>

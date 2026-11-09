@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>קלפי הפיצה</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="voter" id="app"><p class="muted">טוען...</p></main>
+<script type="module">
+import { createBackend } from './backend.js';
+import { ROUNDS, esc, store } from './shared.js';
+
+const app = document.getElementById('app');
+let be, code, meta = null, unwatch = null, draft = [], sending = false, msg = '';
+
+const WAIT = {
+  lobby: 'מחכים שההצבעה הראשונה תיפתח',
+  ads: 'עכשיו תשדירי בחירות. תקשיבו טוב, עוד מעט מצביעים שוב',
+  pizza: 'עכשיו מחלקים את הפיצה לפי הקולות',
+  districts: 'עכשיו מחלקים את הכיתה למחוזות',
+  summary: 'סוף המשחק. תודה שהצבעתם'
+};
+
+function myKey(round) { return `pv_my_${code}_${round}`; }
+
+function render() {
+  if (!code) return renderJoin();
+  if (!meta) {
+    app.innerHTML = `<div class="wait"><div class="big">לא נמצא חדר ${esc(code)}</div>
+      <p class="muted">בדקו את הקוד שעל הלוח</p><button id="again">הקלדת קוד אחר</button></div>${foot()}`;
+    app.querySelector('#again').onclick = () => { code = null; history.replaceState(null, '', 'vote.html'); render(); };
+    return;
+  }
+  const open = meta.open;
+  if (!open || !ROUNDS[open]) {
+    const last = ['r4', 'r3', 'r2', 'r1'].find(r => store(myKey(r)));
+    app.innerHTML = `<div class="wait"><div class="big">ההצבעה סגורה כרגע</div>
+      <p>${esc(WAIT[meta.stage] || 'מחכים לסבב הבא. התוצאות על הלוח')}</p>
+      ${last ? `<div class="ok">הקול שלך ב"${esc(ROUNDS[last].short)}" נקלט</div>` : ''}</div>${foot()}`;
+    return;
+  }
+  renderBallot(open);
+}
+
+function renderJoin() {
+  app.innerHTML = `<h1>קלפי הפיצה</h1><p class="sub">הקלידו את הקוד שמופיע על הלוח</p>
+    <form class="joinbox" id="f"><input id="c" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="0000">
+    <button class="primary">כניסה</button></form>${foot()}`;
+  app.querySelector('#f').onsubmit = e => {
+    e.preventDefault();
+    const v = app.querySelector('#c').value.replace(/\D/g, '');
+    if (v.length === 4) join(v);
+  };
+  app.querySelector('#c').focus();
+}
+
+function renderBallot(round) {
+  const R = ROUNDS[round];
+  const opts = meta.options || [];
+  const saved = store(myKey(round));
+  if (!Array.isArray(draft) || draft._round !== round) {
+    draft = saved ? saved.slice() : []; draft._round = round;
+  }
+  const hint = R.type === 'single' ? 'בחרו תוספת אחת' : R.type === 'multi' ? 'אפשר לסמן כמה שרוצים' :
+    'לחצו על התוספות לפי הסדר. לחיצה נוספת מבטלת. לא חייבים לדרג את כולן';
+  app.innerHTML = `<h1>${esc(R.title)}</h1><p class="sub">${hint}</p>
+    <div class="opts">${opts.map(o => {
+      const k = draft.indexOf(o.id);
+      const mark = R.type === 'rank' && k >= 0 ? `<span class="num">${k + 1}</span>` : '';
+      return `<button class="opt ${k >= 0 ? 'sel' : ''}" data-id="${esc(o.id)}"><span class="dot" style="background:${esc(o.color)}"></span>${esc(o.label)}${mark}</button>`;
+    }).join('')}</div>
+    <div class="sendbar">${R.type === 'rank' ? '<button id="clr">ניקוי</button>' : ''}
+      <button class="primary" id="send" ${draft.length && !sending ? '' : 'disabled'}>${saved ? 'עדכון הקול' : 'שליחה'}</button></div>
+    ${msg}${saved ? `<div class="ok">הקול נקלט. אפשר לשנות עד שההצבעה נסגרת</div>` : ''}${foot()}`;
+  app.querySelectorAll('.opt').forEach(b => b.onclick = () => {
+    const id = b.dataset.id; const k = draft.indexOf(id);
+    if (R.type === 'single') { draft.length = 0; draft.push(id); }
+    else if (k >= 0) draft.splice(k, 1); else draft.push(id);
+    msg = ''; renderBallot(round);
+  });
+  const clr = app.querySelector('#clr');
+  if (clr) clr.onclick = () => { draft.length = 0; msg = ''; renderBallot(round); };
+  app.querySelector('#send').onclick = async () => {
+    const value = R.type === 'single' ? draft[0] : draft.join(R.type === 'multi' ? ',' : '>');
+    sending = true; renderBallot(round);
+    try {
+      await be.vote(code, round, value);
+      store(myKey(round), draft.slice()); msg = '';
+    } catch (e) {
+      msg = `<div class="err">ההצבעה נסגרה לפני שהקול נשלח</div>`;
+    }
+    sending = false; render();
+  };
+}
+
+const foot = () => `<footer class="brand">אזרחות מעין-שחר${be && be.mode === 'local' ? ' · מצב בדיקה מקומי' : ''}</footer>`;
+
+function join(c) {
+  code = c;
+  history.replaceState(null, '', 'vote.html?r=' + c);
+  if (unwatch) unwatch();
+  unwatch = be.watchMeta(code, m => { meta = m; render(); });
+}
+
+(async () => {
+  try { be = await createBackend(); }
+  catch (e) { app.innerHTML = `<div class="err">אין חיבור לשרת ההצבעה. נסו לרענן את הדף</div>`; return; }
+  const c = new URLSearchParams(location.search).get('r');
+  if (c && /^\d{4}$/.test(c)) join(c); else render();
+})();
+</script>
+</body>
+</html>
