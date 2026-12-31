@@ -119,7 +119,7 @@ const API = 'https://script.google.com/macros/s/AKfycbynwc_Z2Lvy5UIeRvkiSU2eMkbG
 const M = [
   ['תחקיר', 'איפה עוד אפשר להשתמש בתחקיר, במגמה או בחיים?'],
   ['יעדים', 'יעד אחד שחשוב לי להגיע אליו'],
-  ['מקצוענות והזדהות', 'מה חשוב יותר במנהיגות, מקצוענות או הזדהות? למה?'],
+  ['מקצוענות והזדהות', ''],
   ['עבודת צוות וניווט', 'מה גיליתי על עצמי כחלק מצוות?'],
   ['גיחה מבצעית', 'הרגע הכי חזק בטייסת'],
 ];
@@ -142,7 +142,7 @@ $('steps').innerHTML = M.map(([t, q], j) => { const n = j + 1; return `<section 
 <h2 tabindex="-1">${t}</h2><p class="sub">מפגש ${n} מתוך 5. לאיזה גובה הוא הגיע?</p>
 <fieldset class="alt" id="alt${n}" aria-label="ציון למפגש ${t}">${[5, 4, 3, 2, 1].map(r => `<label><input type="radio" name="r${n}" data-k="r${n}" value="${r}">${LV[r - 1]}</label>`).join('')}
 <div class="run"></div><div class="p">${PLANE}</div></fieldset>
-<label class="away"><input type="checkbox" id="a${n}" data-k="a${n}">לא הייתי במפגש הזה</label>${area('t' + n, q)}</section>`; }).join('') +
+<label class="away"><input type="checkbox" id="a${n}" data-k="a${n}">לא הייתי במפגש הזה</label>${q ? area('t' + n, q) : ''}</section>`; }).join('') +
 `<section class="step" hidden><h2 tabindex="-1">מבט מלמעלה</h2><p class="sub">עכשיו על התכנית כולה.</p>
 ${ST.map((q, j) => scale('s' + (j + 1), q, 1, 5, 'בכלל לא', 'לגמרי')).join('')}
 ${scale('nps', 'עד כמה כדאי להביא את התכנית גם למגמה של השנה הבאה?', 0, 10, 'ממש לא', 'חובה')}</section>
